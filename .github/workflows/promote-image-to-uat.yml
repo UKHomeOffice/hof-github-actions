@@ -1,0 +1,431 @@
+name: Promote image to UAT
+
+on:
+    workflow_call:
+        inputs:
+            service_name:
+                description: Unique lowercase service slug used for promotion PRs
+                required: true
+                type: string
+            ecr_repository:
+                description: ECR repository name without registry or tag
+                required: true
+                type: string
+            values_file:
+                description: Path to the service values YAML under argocd/notprod/uat in hof-deploy
+                required: true
+                type: string
+        secrets:
+            HOF_UKHO_GH_APP_ID:
+                required: true
+            HOF_UKHO_GH_APP_PK:
+                required: true
+            DEPENDABOT_APPROVER_APP_ID:
+                required: true
+            DEPENDABOT_APPROVER_PRIVATE_KEY:
+                required: true
+            HOFNOTPROD_ROLE_TO_ASSUME:
+                required: true
+            HOFNOTPROD_AWS_ECR_ACCOUNT_ID:
+                required: true
+
+jobs:
+    promote-image-to-uat:
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            id-token: write
+        concurrency:
+            group: ${{ inputs.service_name }}-uat-promotion
+            cancel-in-progress: false
+        env:
+            DEPLOY_REPO_OWNER: UKHomeOffice
+            DEPLOY_REPO_NAME: hof-deploy
+            SERVICE_NAME: ${{ inputs.service_name }}
+            VALUES_FILE: ${{ inputs.values_file }}
+            IMAGE_TAG: ${{ github.sha }}
+            BRANCH: automation/${{ inputs.service_name }}-uat-${{ github.sha }}
+            MERGE_METHOD: ${{ vars.HOF_DEPLOY_MERGE_METHOD || 'squash' }}
+            ECR_REPOSITORY: ${{ inputs.ecr_repository }}
+            AWS_REGION: eu-west-2
+        steps:
+            - name: Validate inputs and check credentials
+              env:
+                  AUTHOR_APP_ID: ${{ secrets.HOF_UKHO_GH_APP_ID }}
+                  AUTHOR_APP_KEY: ${{ secrets.HOF_UKHO_GH_APP_PK }}
+                  REVIEW_APP_ID: ${{ secrets.DEPENDABOT_APPROVER_APP_ID }}
+                  REVIEW_APP_KEY: ${{ secrets.DEPENDABOT_APPROVER_PRIVATE_KEY }}
+                  NONPROD_ROLE: ${{ secrets.HOFNOTPROD_ROLE_TO_ASSUME }}
+                  NONPROD_ACCOUNT: ${{ secrets.HOFNOTPROD_AWS_ECR_ACCOUNT_ID }}
+              run: |
+                  if [[ ! "$SERVICE_NAME" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+                      echo "::error::service_name must be a lowercase slug with optional hyphens."
+                      exit 1
+                  fi
+                  if [[ ! "$ECR_REPOSITORY" =~ ^[a-z0-9]+([._/-][a-z0-9]+)*$ ]]; then
+                      echo "::error::ecr_repository must be an ECR repository name without a registry or tag."
+                      exit 1
+                  fi
+                  if [[ ! "$VALUES_FILE" =~ ^argocd/notprod/uat/([a-zA-Z0-9_-]+/)+[a-zA-Z0-9_-]+\.ya?ml$ ]]; then
+                      echo "::error::values_file must be a YAML file within a service directory under argocd/notprod/uat."
+                      exit 1
+                  fi
+                  missing=false
+                  check_secret() {
+                      if [ -z "$2" ]; then
+                          echo "::error::Missing Actions secret: $1"
+                          missing=true
+                      fi
+                  }
+                  check_secret HOF_UKHO_GH_APP_ID "$AUTHOR_APP_ID"
+                  check_secret HOF_UKHO_GH_APP_PK "$AUTHOR_APP_KEY"
+                  check_secret DEPENDABOT_APPROVER_APP_ID "$REVIEW_APP_ID"
+                  check_secret DEPENDABOT_APPROVER_PRIVATE_KEY "$REVIEW_APP_KEY"
+                  check_secret HOFNOTPROD_ROLE_TO_ASSUME "$NONPROD_ROLE"
+                  check_secret HOFNOTPROD_AWS_ECR_ACCOUNT_ID "$NONPROD_ACCOUNT"
+                  [ "$missing" = false ] || exit 1
+                  if [ "$AUTHOR_APP_ID" = "$REVIEW_APP_ID" ]; then
+                      echo "::error::The PR author and approver must be different GitHub Apps."
+                      exit 1
+                  fi
+                  case "$MERGE_METHOD" in squash|merge|rebase) ;; *) echo "::error::Invalid HOF_DEPLOY_MERGE_METHOD '$MERGE_METHOD'"; exit 1 ;; esac
+
+            - name: Skip if this commit is no longer the head of main
+              id: fresh
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  head_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)
+                  if [ "$head_sha" != "$IMAGE_TAG" ]; then
+                      echo "::notice::main has moved on to $head_sha; skipping UAT promotion of $IMAGE_TAG"
+                      echo "Skipped: $IMAGE_TAG is no longer the head of main ($head_sha)." >> "$GITHUB_STEP_SUMMARY"
+                      echo "current=false" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "current=true" >> "$GITHUB_OUTPUT"
+                  fi
+
+            - name: Configure nonprod AWS credentials
+              if: steps.fresh.outputs.current == 'true'
+              uses: aws-actions/configure-aws-credentials@v4
+              with:
+                  role-to-assume: ${{ secrets.HOFNOTPROD_ROLE_TO_ASSUME }}
+                  aws-region: ${{ env.AWS_REGION }}
+
+            - name: Wait for image to replicate to nonprod ECR
+              if: steps.fresh.outputs.current == 'true'
+              env:
+                  REGISTRY_ID: ${{ secrets.HOFNOTPROD_AWS_ECR_ACCOUNT_ID }}
+              run: |
+                  for attempt in $(seq 1 40); do
+                      if aws ecr describe-images --registry-id "$REGISTRY_ID" --repository-name "$ECR_REPOSITORY" \
+                          --image-ids imageTag="$IMAGE_TAG" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null; then
+                          exit 0
+                      fi
+                      echo "Attempt $attempt: ${ECR_REPOSITORY}:${IMAGE_TAG} not yet in nonprod ECR; retrying in 15s"
+                      sleep 15
+                  done
+                  echo "::error::${ECR_REPOSITORY}:${IMAGE_TAG} did not replicate to nonprod ECR within 10 minutes"
+                  exit 1
+
+            - name: Create hof-deploy author token
+              if: steps.fresh.outputs.current == 'true'
+              id: author
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              with:
+                  app-id: ${{ secrets.HOF_UKHO_GH_APP_ID }}
+                  private-key: ${{ secrets.HOF_UKHO_GH_APP_PK }}
+                  owner: ${{ env.DEPLOY_REPO_OWNER }}
+                  repositories: ${{ env.DEPLOY_REPO_NAME }}
+                  permission-contents: write
+                  permission-pull-requests: write
+
+            - name: Checkout hof-deploy main
+              if: steps.fresh.outputs.current == 'true'
+              uses: actions/checkout@v4
+              with:
+                  repository: ${{ env.DEPLOY_REPO_OWNER }}/${{ env.DEPLOY_REPO_NAME }}
+                  ref: main
+                  path: hof-deploy
+                  fetch-depth: 0
+                  token: ${{ steps.author.outputs.token }}
+                  persist-credentials: false
+
+            - name: Update UAT image tag
+              if: steps.fresh.outputs.current == 'true'
+              id: change
+              shell: bash
+              working-directory: hof-deploy
+              env:
+                  GH_TOKEN: ${{ steps.author.outputs.token }}
+              run: |
+                  set -euo pipefail
+                  git ls-files --error-unmatch -- "$VALUES_FILE" >/dev/null
+                  if [ ! -f "$VALUES_FILE" ] || [ -L "$VALUES_FILE" ]; then
+                      echo "::error::Expected a regular values file at $VALUES_FILE."
+                      exit 1
+                  fi
+                  rc=0
+                  python3 - "$VALUES_FILE" "$IMAGE_TAG" <<'PY' || rc=$?
+                  """Set image.tag in an Argo CD Helm values file, changing nothing else.
+
+                  Usage: python3 - <values.yaml> <full-git-sha>
+                  Exit codes: 0 updated, 3 already current (no-op), 1 error.
+                  """
+                  import re
+                  import sys
+
+                  SHA_RE = re.compile(r"[0-9a-f]{40}")
+                  TAG_RE = re.compile(r"""( +tag:[ \t]+)("[^"]*"|'[^']*'|[A-Za-z0-9_][A-Za-z0-9_.-]*)([ \t]*(?:#.*)?)""")
+                  NO_CHANGE = 3
+
+
+                  class UpdateError(Exception):
+                      pass
+
+
+                  def update(text, sha):
+                      if not SHA_RE.fullmatch(sha):
+                          raise UpdateError(f"invalid image tag {sha!r}: expected a full lowercase 40-char git SHA")
+
+                      lines = text.splitlines(keepends=True)
+                      image_indices = [
+                          i for i, line in enumerate(lines)
+                          if re.fullmatch(r"image:[ \t]*(?:#.*)?", line.rstrip("\r\n"))
+                      ]
+                      if len(image_indices) != 1:
+                          raise UpdateError(f"expected exactly one top-level 'image:' mapping, found {len(image_indices)}")
+
+                      tag_indices = []
+                      child_indent = None
+                      for i in range(image_indices[0] + 1, len(lines)):
+                          body = lines[i].rstrip("\r\n")
+                          content = body.lstrip(" ")
+                          if not body.strip() or content.startswith("#"):
+                              continue
+                          indent = len(body) - len(content)
+                          if indent == 0:
+                              break
+                          if child_indent is None:
+                              child_indent = indent
+                          if indent == child_indent and content.startswith("tag:"):
+                              tag_indices.append(i)
+                      if len(tag_indices) != 1:
+                          raise UpdateError(f"expected exactly one 'tag:' under top-level 'image:', found {len(tag_indices)}")
+
+                      i = tag_indices[0]
+                      line = lines[i]
+                      body = line.rstrip("\r\n")
+                      ending = line[len(body):]
+                      match = TAG_RE.fullmatch(body)
+                      if not match:
+                          raise UpdateError(f"unexpected image.tag syntax on line {i + 1}: {body!r}")
+
+                      if match.group(2).strip("\"'") == sha:
+                          return text, False
+                      lines[i] = f'{match.group(1)}"{sha}"{match.group(3)}{ending}'
+                      return "".join(lines), True
+
+
+                  def main(argv):
+                      if len(argv) != 3:
+                          print(__doc__, file=sys.stderr)
+                          return 1
+                      path, sha = argv[1], argv[2]
+                      try:
+                          with open(path, "r", encoding="utf-8", newline="") as f:
+                              text = f.read()
+                          new_text, changed = update(text, sha)
+                          if changed:
+                              with open(path, "w", encoding="utf-8", newline="") as f:
+                                  f.write(new_text)
+                      except (OSError, UnicodeError, UpdateError) as e:
+                          print(f"error: {e}", file=sys.stderr)
+                          return 1
+                      if not changed:
+                          print(f"image.tag in {path} is already {sha}; nothing to do")
+                          return NO_CHANGE
+                      print(f"updated image.tag in {path} to {sha}")
+                      return 0
+
+
+                  if __name__ == "__main__":
+                      sys.exit(main(sys.argv))
+                  PY
+                  if [ "$rc" -eq 3 ]; then
+                      echo "No change: $VALUES_FILE on hof-deploy main already uses $IMAGE_TAG." >> "$GITHUB_STEP_SUMMARY"
+                      echo "changed=false" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  elif [ "$rc" -ne 0 ]; then
+                      exit "$rc"
+                  fi
+
+                  # Guard: exactly one line changed, in the expected file only.
+                  [ "$(git diff --name-only)" = "$VALUES_FILE" ] || { echo "::error::Unexpected files changed"; git diff --stat; exit 1; }
+                  [ "$(git diff --numstat | cut -f1,2)" = "$(printf '1\t1')" ] || { echo "::error::Unexpected diff size"; git diff; exit 1; }
+                  git diff
+
+                  # The PR action can update its branch. Reject unexpected content before handing it that branch.
+                  existing=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+                      ls-remote --heads origin "refs/heads/$BRANCH")
+                  if [ -n "$existing" ]; then
+                      git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+                          fetch origin "refs/heads/$BRANCH"
+                      if ! git diff --quiet FETCH_HEAD -- "$VALUES_FILE" || [ "$(git diff --name-only HEAD...FETCH_HEAD)" != "$VALUES_FILE" ]; then
+                          echo "::error::Existing branch $BRANCH has unexpected content; refusing to reuse it"
+                          exit 1
+                      fi
+                  fi
+                  blob=$(git hash-object "$VALUES_FILE")
+                  base_mode=$(git ls-tree HEAD -- "$VALUES_FILE" | cut -d ' ' -f1)
+                  if [[ "$base_mode" != 100644 && "$base_mode" != 100755 ]]; then
+                      echo "::error::Expected a regular values file in the checked-out base at $VALUES_FILE."
+                      exit 1
+                  fi
+                  echo "expected_blob=$blob" >> "$GITHUB_OUTPUT"
+                  echo "expected_mode=$base_mode" >> "$GITHUB_OUTPUT"
+                  echo "short_tag=${IMAGE_TAG:0:7}" >> "$GITHUB_OUTPUT"
+                  echo "changed=true" >> "$GITHUB_OUTPUT"
+
+            - name: Open signed UAT promotion PR
+              if: steps.change.outputs.changed == 'true'
+              id: pr
+              uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+              with:
+                  token: ${{ steps.author.outputs.token }}
+                  path: hof-deploy
+                  base: main
+                  branch: ${{ env.BRANCH }}
+                  add-paths: ${{ env.VALUES_FILE }}
+                  sign-commits: true
+                  title: "chore(uat): deploy ${{ env.SERVICE_NAME }} image ${{ steps.change.outputs.short_tag }}"
+                  commit-message: |
+                      chore(uat): deploy ${{ env.SERVICE_NAME }} image ${{ env.IMAGE_TAG }}
+
+                      Source: ${{ github.server_url }}/${{ github.repository }}/commit/${{ env.IMAGE_TAG }}
+                  body: |
+                      Automated UAT promotion of ${{ env.SERVICE_NAME }} image `${{ env.IMAGE_TAG }}`.
+
+                      - Source commit: ${{ github.server_url }}/${{ github.repository }}/commit/${{ env.IMAGE_TAG }}
+                      - Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+                      - Changes only `image.tag` in `${{ env.VALUES_FILE }}`.
+
+                      <!-- ${{ env.SERVICE_NAME }}-uat-promotion sha=${{ env.IMAGE_TAG }} -->
+
+            - name: Verify UAT promotion PR
+              if: steps.change.outputs.changed == 'true'
+              shell: bash
+              working-directory: hof-deploy
+              env:
+                  GH_TOKEN: ${{ steps.author.outputs.token }}
+                  PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
+                  HEAD_SHA: ${{ steps.pr.outputs.pull-request-head-sha }}
+                  EXPECTED_BLOB: ${{ steps.change.outputs.expected_blob }}
+                  EXPECTED_MODE: ${{ steps.change.outputs.expected_mode }}
+                  REPO: ${{ env.DEPLOY_REPO_OWNER }}/${{ env.DEPLOY_REPO_NAME }}
+              run: |
+                  set -euo pipefail
+                  if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+                      echo "::error::Expected a promotion PR with a positive integer PR number."
+                      exit 1
+                  fi
+                  if [[ ! "$HEAD_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+                      echo "::error::Expected a promotion PR with a full 40-character hex head SHA."
+                      exit 1
+                  fi
+                  pr_url="${GITHUB_SERVER_URL}/${REPO}/pull/${PR_NUMBER}"
+                  echo "UAT promotion PR: ${pr_url} for image \`${IMAGE_TAG}\`." >> "$GITHUB_STEP_SUMMARY"
+
+                  info=$(gh pr view "$PR_NUMBER" -R "$REPO" --json baseRefName,headRefName,headRefOid,isCrossRepository,files,body)
+                  if ! jq -e --arg branch "$BRANCH" --arg sha "$HEAD_SHA" --arg file "$VALUES_FILE" \
+                      --arg marker "<!-- ${SERVICE_NAME}-uat-promotion sha=${IMAGE_TAG} -->" '
+                          .baseRefName == "main" and .headRefName == $branch and .headRefOid == $sha
+                          and .isCrossRepository == false and (.body | contains($marker))
+                          and (.files | length == 1 and .[0].path == $file and .[0].additions == 1 and .[0].deletions == 1)
+                      ' <<<"$info" >/dev/null; then
+                      echo "::error::PR #$PR_NUMBER does not match the expected promotion change."
+                      exit 1
+                  fi
+                  git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+                      fetch --no-tags --no-recurse-submodules origin "$HEAD_SHA"
+                  entry=$(git ls-tree "$HEAD_SHA" -- "$VALUES_FILE")
+                  read -r mode type blob _ <<<"$entry"
+                  if [ "$mode" != "$EXPECTED_MODE" ]; then
+                      echo "::error::PR #$PR_NUMBER changes the expected values file mode."
+                      exit 1
+                  fi
+                  if [ "$type" != blob ] || [ "$blob" != "$EXPECTED_BLOB" ]; then
+                      echo "::error::PR #$PR_NUMBER does not contain the expected image tag update."
+                      exit 1
+                  fi
+
+            - name: Create hof-deploy reviewer token
+              if: steps.change.outputs.changed == 'true'
+              id: reviewer
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              with:
+                  app-id: ${{ secrets.DEPENDABOT_APPROVER_APP_ID }}
+                  private-key: ${{ secrets.DEPENDABOT_APPROVER_PRIVATE_KEY }}
+                  owner: ${{ env.DEPLOY_REPO_OWNER }}
+                  repositories: ${{ env.DEPLOY_REPO_NAME }}
+                  permission-contents: read
+                  permission-pull-requests: write
+
+            - name: Approve verified UAT promotion PR
+              if: steps.change.outputs.changed == 'true'
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ steps.reviewer.outputs.token }}
+                  PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
+                  HEAD_SHA: ${{ steps.pr.outputs.pull-request-head-sha }}
+                  REPO: ${{ env.DEPLOY_REPO_OWNER }}/${{ env.DEPLOY_REPO_NAME }}
+              run: |
+                  set -euo pipefail
+                  gh api --method POST "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+                      -f event=APPROVE -f commit_id="$HEAD_SHA" \
+                      -f "body=Auto-approved: $SERVICE_NAME UAT image promotion to $IMAGE_TAG (verified single-line image.tag change)." \
+                      >/dev/null
+
+            - name: Close superseded UAT promotion PRs
+              if: steps.change.outputs.changed == 'true'
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ steps.author.outputs.token }}
+                  PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
+                  REPO: ${{ env.DEPLOY_REPO_OWNER }}/${{ env.DEPLOY_REPO_NAME }}
+              run: |
+                  set -euo pipefail
+                  # Collect all pages before closing PRs so pagination is not affected by our own closures.
+                  superseded=$(gh api --method GET --paginate "repos/${REPO}/pulls" -f base=main -f state=open -F per_page=100 |
+                      jq -r --argjson current "$PR_NUMBER" --arg service "$SERVICE_NAME" '
+                          .[]
+                          | select(.number != $current and .head.repo != null and .head.repo.id == .base.repo.id)
+                          | (.head.ref | capture("^automation/\($service)-uat-(?<sha>[0-9a-f]{40})$").sha) as $sha
+                          | select((.body // "") | contains("<!-- \($service)-uat-promotion sha=\($sha) -->"))
+                          | .number')
+                  while read -r old; do
+                      [ -n "$old" ] || continue
+                      gh pr close "$old" -R "$REPO" --delete-branch --comment "Superseded by #${PR_NUMBER} (${SERVICE_NAME} ${IMAGE_TAG})."
+                  done <<<"$superseded"
+
+            - name: Request UAT promotion auto-merge
+              if: steps.change.outputs.changed == 'true'
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ steps.author.outputs.token }}
+                  PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
+                  HEAD_SHA: ${{ steps.pr.outputs.pull-request-head-sha }}
+                  REPO: ${{ env.DEPLOY_REPO_OWNER }}/${{ env.DEPLOY_REPO_NAME }}
+              run: |
+                  set -euo pipefail
+                  allow_auto_merge=$(gh api "repos/${REPO}" --jq .allow_auto_merge)
+                  if [ "$allow_auto_merge" != true ]; then
+                      echo "::error::PR #$PR_NUMBER is approved but remains open. Enable Allow auto-merge in $REPO to merge automatically."
+                      exit 1
+                  fi
+                  gh pr merge "$PR_NUMBER" -R "$REPO" --auto "--$MERGE_METHOD" --match-head-commit "$HEAD_SHA"
+
+            - name: Summarize UAT promotion
+              if: steps.change.outputs.changed == 'true'
+              run: |
+                  echo "Approved and requested auto-merge (${MERGE_METHOD})." >> "$GITHUB_STEP_SUMMARY"

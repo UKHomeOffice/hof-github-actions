@@ -5,6 +5,7 @@ This repo is for storing reusable Github actions and workflows for the Home Offi
 ## Contents
 
 - [Workflows](#workflows)
+  - [Promote a service image to UAT](#promote-a-service-image-to-uat)
   - [Dependabot Auto Merge](#dependabot-auto-merge)
     - [Service prerequisites](#service-prerequisites)
     - [Rollout and rollback](#rollout-and-rollback)
@@ -12,6 +13,101 @@ This repo is for storing reusable Github actions and workflows for the Home Offi
     - [Service prerequisites](#service-prerequisites-1)
 
 ## Workflows
+
+### Promote a service image to UAT
+
+The [reusable workflow](.github/workflows/promote-image-to-uat.yml) promotes
+images built on pushes to `main` only. The caller must first push an image
+tagged with the full source commit SHA to prod ECR. ECR registry replication
+copies that tag to nonprod ECR. Pull request images are not promoted.
+
+Add a promotion job under `jobs` in the service's build workflow, after the
+job that publishes its prod image. This example is from
+[HFF's build workflow](https://github.com/UKHomeOffice/hff/blob/main/.github/workflows/build-scan-push.yml):
+
+```yaml
+  promote-image-to-uat:
+    needs: build-scan-hofprod
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    uses: UKHomeOffice/hof-github-actions/.github/workflows/promote-image-to-uat.yml@main
+    with:
+      service_name: hff
+      ecr_repository: hff/hff-app
+      values_file: argocd/notprod/uat/hff/values.yaml
+    secrets:
+      HOF_UKHO_GH_APP_ID: ${{ secrets.HOF_UKHO_GH_APP_ID }}
+      HOF_UKHO_GH_APP_PK: ${{ secrets.HOF_UKHO_GH_APP_PK }}
+      DEPENDABOT_APPROVER_APP_ID: ${{ secrets.DEPENDABOT_APPROVER_APP_ID }}
+      DEPENDABOT_APPROVER_PRIVATE_KEY: ${{ secrets.DEPENDABOT_APPROVER_PRIVATE_KEY }}
+      HOFNOTPROD_ROLE_TO_ASSUME: ${{ secrets.HOFNOTPROD_ROLE_TO_ASSUME }}
+      HOFNOTPROD_AWS_ECR_ACCOUNT_ID: ${{ secrets.HOFNOTPROD_AWS_ECR_ACCOUNT_ID }}
+```
+
+For another service, set `needs` to its prod image build job. Use a unique
+lowercase slug for `service_name`, an ECR repository name without a registry or
+tag for `ecr_repository`, and a service values file under `argocd/notprod/uat/`
+in `UKHomeOffice/hof-deploy` for `values_file`.
+
+The workflow runs one promotion at a time per service. At the start of
+promotion it skips with a notice if the triggering commit is no longer the
+head of the caller's `main`. Otherwise it:
+
+1. Waits up to 10 minutes for the full SHA tag in nonprod ECR and fails if it
+   does not appear.
+2. Checks out `hof-deploy` `main` and changes only `image.tag` inline,
+   without checking out shared scripts.
+   If the tag is already current, it makes no change and opens no PR.
+3. Uses the author GitHub App to create a signed commit and open or update a
+   PR against `hof-deploy` `main`. A rerun for the same SHA reuses the
+   `automation/<service>-uat-<sha>` branch and its PR if one is already open.
+4. Verifies the PR contains only the expected tag change and preserves the
+   values file's Git mode. It approves that exact commit with the reviewer App,
+   closes superseded promotion PRs for the same service, and requests auto-merge.
+   GitHub merges only after required checks and branch rules are satisfied.
+
+**Required setup**
+
+- Enable prod-to-nonprod ECR replication for the service repository. The
+  nonprod registry in `HOFNOTPROD_AWS_ECR_ACCOUNT_ID` must be in `eu-west-2`,
+  where the workflow looks for the replicated image.
+- Configure the AWS role in `HOFNOTPROD_ROLE_TO_ASSUME` to trust GitHub
+  Actions via OIDC for the caller repository's `refs/heads/main` context.
+  Give the role permission to call `ecr:DescribeImages` on the nonprod
+  repository.
+- Install two distinct GitHub Apps on `UKHomeOffice/hof-deploy`: a PR author
+  with Contents and Pull requests read/write (`HOF_UKHO_GH_APP_ID` and
+  `HOF_UKHO_GH_APP_PK`), and a reviewer with Contents read and Pull requests
+  read/write (`DEPENDABOT_APPROVER_APP_ID` and
+  `DEPENDABOT_APPROVER_PRIVATE_KEY`). GitHub does not let a PR author approve
+  its own PR.
+- Make all six secrets available to the caller as repository or organization
+  Actions secrets. Dependabot-only secrets are not available to this `push`
+  workflow. The workflow fails if a required secret is missing.
+- Enable **Allow auto-merge** in `hof-deploy` and make sure the reviewer App's
+  approval counts towards required reviews. If auto-merge is disabled, the
+  workflow reports the approved PR and fails without merging it.
+- To override the default `squash` method, set the optional
+  `HOF_DEPLOY_MERGE_METHOD` variable in the caller repository to `merge` or
+  `rebase`. The chosen method must be enabled in `hof-deploy`.
+
+**Local checks**
+
+Run the updater tests and offline workflow tests from the root of this
+repository. The offline workflow tests require PyYAML and `jq`.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'
+```
+
+Lint the [reusable workflow](.github/workflows/promote-image-to-uat.yml) from
+the root of this repository:
+
+```sh
+actionlint .github/workflows/promote-image-to-uat.yml
+```
 
 ### Dependabot Auto Merge
 
