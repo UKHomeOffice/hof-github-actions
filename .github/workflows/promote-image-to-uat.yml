@@ -323,8 +323,13 @@ jobs:
                   EXPECTED_BLOB: ${{ steps.change.outputs.expected_blob }}
                   EXPECTED_MODE: ${{ steps.change.outputs.expected_mode }}
                   REPO: ${{ env.DEPLOY_REPO_OWNER }}/${{ env.DEPLOY_REPO_NAME }}
+                  COMMITS_VERIFIED: ${{ steps.pr.outputs.pull-request-commits-verified }}
               run: |
                   set -euo pipefail
+                  if [ "$COMMITS_VERIFIED" != true ]; then
+                      echo "::error::Promotion commit signature is not verified; refusing approval."
+                      exit 1
+                  fi
                   if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
                       echo "::error::Expected a promotion PR with a positive integer PR number."
                       exit 1
