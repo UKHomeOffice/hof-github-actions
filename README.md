@@ -63,7 +63,8 @@ head of the caller's `main`. Otherwise it:
 3. Uses the author GitHub App to create a signed commit and open or update a
    PR against `hof-deploy` `main`. A rerun for the same SHA reuses the
    `automation/<service>-uat-<sha>` branch and its PR if one is already open.
-4. Verifies the PR contains only the expected tag change and preserves the
+4. Requires verified signatures on all PR commits, including on reused branches,
+   and verifies the PR contains only the expected tag change and preserves the
    values file's Git mode. It approves that exact commit with the reviewer App,
    closes superseded promotion PRs for the same service, and requests auto-merge.
    GitHub merges only after required checks and branch rules are satisfied.

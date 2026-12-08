@@ -90,7 +90,7 @@ class UatWorkflowIntegrationTests(unittest.TestCase):
             "body": f"<!-- demo-uat-promotion sha={sha} -->",
         }
 
-    def run_workflow_tail(self, *, changed="true", method="", pr_number="42", head=None, metadata=None,
+    def run_workflow_tail(self, *, changed="true", method="", pr_number="42", head=None, commits_verified="true", metadata=None,
                           change_mode=False, wrong_blob=False, missing_origin=False, **mock_env):
         """Stub earlier outputs and PR creation, then run the actual workflow tail in YAML order."""
         steps = self.job["steps"]
@@ -105,7 +105,9 @@ class UatWorkflowIntegrationTests(unittest.TestCase):
             "steps": {
                 "change": {"outputs": {"changed": changed, "expected_mode": "100644"}},
                 "author": {"outputs": {"token": MERGER}},
-                "pr": {"outputs": {"pull-request-number": "", "pull-request-head-sha": ""}},
+                "pr": {"outputs": {
+                    "pull-request-number": "", "pull-request-head-sha": "", "pull-request-commits-verified": "",
+                }},
             },
         }
 
@@ -188,6 +190,7 @@ class UatWorkflowIntegrationTests(unittest.TestCase):
                     self.assertTrue(step["uses"].startswith("peter-evans/create-pull-request@"))
                     context["steps"]["pr"]["outputs"].update({
                         "pull-request-number": pr_number, "pull-request-head-sha": self.pr_head if head is None else head,
+                        "pull-request-commits-verified": commits_verified,
                     })
                     continue
                 if "uses" in step:
@@ -258,6 +261,16 @@ class UatWorkflowIntegrationTests(unittest.TestCase):
                 self.assertIn(error, failure)
                 self.assertEqual(events, self.expected_events()[:expected_calls])
                 self.assertEqual(summary, self.link if expected_calls else "")
+                self.assertEqual(executed, ["Open signed UAT promotion PR", "Verify UAT promotion PR"])
+
+    def test_unverified_commits_stop_before_reviewer_token_and_mutations(self):
+        for verified in ("false", "", "TRUE"):
+            with self.subTest(commits_verified=verified):
+                failure, events, summary, executed = self.run_workflow_tail(commits_verified=verified)
+                self.assertIsNotNone(failure)
+                self.assertIn("Promotion commit signature is not verified; refusing approval.", failure)
+                self.assertEqual(events, [])
+                self.assertEqual(summary, "")
                 self.assertEqual(executed, ["Open signed UAT promotion PR", "Verify UAT promotion PR"])
 
     def test_failed_operations_do_not_run_later_operations_or_success_summary(self):
