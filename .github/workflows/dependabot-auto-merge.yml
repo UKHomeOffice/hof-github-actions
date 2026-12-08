@@ -20,6 +20,10 @@ jobs:
        startsWith(github.event.pull_request.head.ref, 'dependabot-') ||
        startsWith(github.event.pull_request.head.ref, 'deps-'))
     runs-on: ubuntu-latest
+    # Dependabot metadata lists the pull request's commits; approval and merge use the App token.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Adapt short branch names for Dependabot metadata
         id: metadata-event

@@ -26,13 +26,16 @@ Add the following caller workflow to a service's `.github/workflows/` directory:
 name: Dependabot auto-merge
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize]
 
 permissions: {}
 
 jobs:
   auto-merge:
+    permissions:
+      contents: read
+      pull-requests: read
     uses: UKHomeOffice/hof-github-actions/.github/workflows/dependabot-auto-merge.yml@main
     secrets:
       DEPENDABOT_APPROVER_APP_ID: ${{ secrets.DEPENDABOT_APPROVER_APP_ID }}
@@ -52,7 +55,11 @@ not the pull request's code.
 - Install the approver GitHub App on the service repository with pull request
   write and contents write permissions.
 - Configure `DEPENDABOT_APPROVER_APP_ID` and `DEPENDABOT_APPROVER_PRIVATE_KEY` as
-  repository or organization Actions secrets accessible to the caller.
+  repository or organization **Dependabot** secrets accessible to the caller.
+  Workflows triggered by Dependabot `pull_request` events cannot read Actions
+  secrets.
+- Use `pull_request`, not `pull_request_target`: GitHub blocks
+  `pull_request_target` in public repositories by default.
 - Allow the service repository to use reusable workflows from this repository
   in the repositories' Actions settings, where required.
 
