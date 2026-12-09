@@ -17,9 +17,9 @@ permissions: {}
 
 jobs:
   sync:
-    # Runs in the caller's pull_request_target context; PR code is only read, never executed.
+    # Runs in the caller's pull_request context; PR code is only read, never executed.
     if: >-
-      github.event_name == 'pull_request_target' &&
+      github.event_name == 'pull_request' &&
       github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository
