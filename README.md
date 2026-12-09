@@ -190,9 +190,8 @@ Add the following caller workflow to a service's `.github/workflows/` directory:
 ```yaml
 name: Sync hof-nodejs image in .drone.yml
 
-# pull_request_target is needed for access to Actions secrets on Dependabot PRs; PR code is only read, never executed.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize]
     paths:
       - Dockerfile
@@ -223,7 +222,7 @@ its tag or digest:
 ```
 
 The [reusable workflow](.github/workflows/sync-drone-node-image.yml) runs only for
-`pull_request_target` events on pull requests opened and updated by
+`pull_request` events on pull requests opened and updated by
 `dependabot[bot]` from a branch in the same repository. It does not execute the
 pull request's code; it only reads `Dockerfile` and edits `.drone.yml` and
 `package.json`.
@@ -240,8 +239,11 @@ pull request's code; it only reads `Dockerfile` and edits `.drone.yml` and
 - The calling job must grant `contents: read`, as reusable workflows cannot
   exceed the caller's permissions.
 - Install the GitHub App on the service repository with contents write
-  permission, and make its ID and private key available to the caller as Actions
-  secrets.
+  permission, and make its ID and private key available to the caller as
+  **Dependabot** secrets. Workflows triggered by Dependabot `pull_request`
+  events cannot read Actions secrets.
+- Use `pull_request`, not `pull_request_target`: GitHub blocks
+  `pull_request_target` in public repositories by default.
 
 Once the App commits to a Dependabot branch, Dependabot no longer rebases that
 pull request automatically. Comment `@dependabot recreate` to regenerate it; the
