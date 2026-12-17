@@ -152,13 +152,11 @@ not the pull request's code.
 - Install the approver GitHub App on the service repository with pull request
   write and contents write permissions.
 - Configure `DEPENDABOT_CLIENT_ID` and `DEPENDABOT_PRIVATE_KEY` as both
-  **Dependabot** secrets and **Actions** secrets, at repository or organization
-  level and accessible to the caller. Runs triggered by `dependabot[bot]` read
-  only Dependabot secrets; runs triggered by any other actor read only Actions
-  secrets. If a store is missing the secrets, `client-id` arrives empty and
-  `create-github-app-token` fails. The two stores may hold different private
-  keys for the same GitHub App, as an app has one client ID but can have
-  multiple private keys.
+  **Dependabot** secrets and **Actions** secrets, accessible to the caller.
+  Runs triggered by `dependabot[bot]` read only Dependabot secrets; runs
+  triggered by any other actor read only Actions secrets. If a store is missing
+  the secrets, `client-id` and `private-key` arrive empty and
+  `create-github-app-token` fails.
 - Use `pull_request`, not `pull_request_target`: GitHub blocks
   `pull_request_target` in public repositories by default.
 - Allow the service repository to use reusable workflows from this repository
@@ -245,17 +243,15 @@ pull request's code; it only reads `Dockerfile` and edits `.drone.yml` and
 - The calling job must grant `contents: read`, as reusable workflows cannot
   exceed the caller's permissions.
 - Install the GitHub App on the service repository with contents write
-  permission, and configure `DEPENDABOT_CLIENT_ID` and `DEPENDABOT_PRIVATE_KEY` as
-  both **Dependabot** secrets and **Actions** secrets, at repository or
-  organization level and accessible to the caller, passed as `client-id` and
-  `private-key`. Runs triggered by `dependabot[bot]` read only Dependabot
-  secrets; runs triggered by any other actor, such as the `pull_request` event fired
-  by the App's own push of a sync commit to the Dependabot branch (which
-  other workflows in the repository, like Dependabot Auto Merge, still
-  receive), read only Actions secrets. Without both, `client-id` arrives empty
-  and `create-github-app-token` fails. The two
-  stores may hold different private keys for the same GitHub App, as an app has
-  one client ID but can have multiple private keys.
+  permission, and configure `DEPENDABOT_CLIENT_ID` and
+  `DEPENDABOT_PRIVATE_KEY` as both **Dependabot** secrets and **Actions**
+  secrets, accessible to the caller, passed as `client-id` and `private-key`.
+  Runs triggered by `dependabot[bot]` read only Dependabot secrets; runs
+  triggered by any other actor, such as the `pull_request` event fired by the
+  App's own push of a sync commit to the Dependabot branch (which other
+  workflows in the repository, like Dependabot Auto Merge, still receive), read
+  only Actions secrets. Without both, `client-id` and `private-key` arrive empty
+  and `create-github-app-token` fails.
 - Use `pull_request`, not `pull_request_target`: GitHub blocks
   `pull_request_target` in public repositories by default.
 
