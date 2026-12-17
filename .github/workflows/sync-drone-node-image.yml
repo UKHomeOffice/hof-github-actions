@@ -8,7 +8,7 @@ on:
         type: string
         default: quay.io/ukhomeofficedigital/hof-nodejs
     secrets:
-      app-id:
+      client-id:
         required: true
       private-key:
         required: true
@@ -97,9 +97,9 @@ jobs:
       - name: Generate GitHub App token
         id: app-token
         if: steps.changes.outputs.changed == 'true'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.app-id }}
+          client-id: ${{ secrets.client-id }}
           private-key: ${{ secrets.private-key }}
           permission-contents: write
 
