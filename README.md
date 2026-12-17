@@ -135,8 +135,8 @@ jobs:
       pull-requests: read
     uses: UKHomeOffice/hof-github-actions/.github/workflows/dependabot-auto-merge.yml@main
     secrets:
-      DEPENDABOT_APPROVER_APP_ID: ${{ secrets.DEPENDABOT_APPROVER_APP_ID }}
-      DEPENDABOT_APPROVER_PRIVATE_KEY: ${{ secrets.DEPENDABOT_APPROVER_PRIVATE_KEY }}
+      client-id: ${{ secrets.DEPENDABOT_CLIENT_ID }}
+      private-key: ${{ secrets.DEPENDABOT_PRIVATE_KEY }}
 ```
 
 The [reusable workflow](.github/workflows/dependabot-auto-merge.yml) runs only for
@@ -151,7 +151,7 @@ not the pull request's code.
 - Enable auto-merge and configure the required checks and review rules.
 - Install the approver GitHub App on the service repository with pull request
   write and contents write permissions.
-- Configure `DEPENDABOT_APPROVER_APP_ID` and `DEPENDABOT_APPROVER_PRIVATE_KEY` as
+- Configure `DEPENDABOT_CLIENT_ID` and `DEPENDABOT_PRIVATE_KEY` as
   repository or organization **Dependabot** secrets accessible to the caller.
   Workflows triggered by Dependabot `pull_request` events cannot read Actions
   secrets.
@@ -208,8 +208,8 @@ jobs:
       contents: read
     uses: UKHomeOffice/hof-github-actions/.github/workflows/sync-drone-node-image.yml@main
     secrets:
-      app-id: ${{ secrets.DEPENDABOT_APPROVER_APP_ID }}
-      private-key: ${{ secrets.DEPENDABOT_APPROVER_PRIVATE_KEY }}
+      client-id: ${{ secrets.DEPENDABOT_CLIENT_ID }}
+      private-key: ${{ secrets.DEPENDABOT_PRIVATE_KEY }}
 ```
 
 To use a different Node image, set the `image` input to the image name without
@@ -239,8 +239,9 @@ pull request's code; it only reads `Dockerfile` and edits `.drone.yml` and
 - The calling job must grant `contents: read`, as reusable workflows cannot
   exceed the caller's permissions.
 - Install the GitHub App on the service repository with contents write
-  permission, and make its ID and private key available to the caller as
-  **Dependabot** secrets. Workflows triggered by Dependabot `pull_request`
+  permission, and configure `DEPENDABOT_CLIENT_ID` and `DEPENDABOT_PRIVATE_KEY` as
+  repository or organization **Dependabot** secrets accessible to the caller,
+  passed as `client-id` and `private-key`. Workflows triggered by Dependabot `pull_request`
   events cannot read Actions secrets.
 - Use `pull_request`, not `pull_request_target`: GitHub blocks
   `pull_request_target` in public repositories by default.

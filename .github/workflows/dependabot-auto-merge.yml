@@ -3,10 +3,10 @@ name: Dependabot auto-merge
 on:
   workflow_call:
     secrets:
-      DEPENDABOT_APPROVER_APP_ID:
-        description: GitHub App ID used to approve and enable auto-merge.
+      client-id:
+        description: GitHub App client ID used to approve and enable auto-merge.
         required: true
-      DEPENDABOT_APPROVER_PRIVATE_KEY:
+      private-key:
         description: Private key for the Dependabot approver GitHub App.
         required: true
 
@@ -76,10 +76,10 @@ jobs:
           steps.metadata.outputs.maintainer-changes != 'true' &&
            (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
            steps.metadata.outputs.update-type == 'version-update:semver-minor')
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.DEPENDABOT_APPROVER_APP_ID }}
-          private-key: ${{ secrets.DEPENDABOT_APPROVER_PRIVATE_KEY }}
+          client-id: ${{ secrets.client-id }}
+          private-key: ${{ secrets.private-key }}
 
       - name: Approve
         if: steps.app-token.outcome == 'success'
