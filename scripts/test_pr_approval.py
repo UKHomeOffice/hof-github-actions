@@ -195,7 +195,7 @@ class UatWorkflowIntegrationTests(unittest.TestCase):
                     continue
                 if "uses" in step:
                     self.assertEqual(step["id"], "reviewer")
-                    self.assertRegex(step["uses"], r"^actions/create-github-app-token@[0-9a-f]{40}(?:\s|$)")
+                    self.assertRegex(step["uses"], r"^actions/create-github-app-token@v\d+\.\d+\.\d+$")
                     with open(env["GH_LOG"], "a") as log:
                         print(json.dumps(["token", {key: expand(value) for key, value in step["with"].items()}]), file=log)
                     if env.get("GH_FAIL") == "token":

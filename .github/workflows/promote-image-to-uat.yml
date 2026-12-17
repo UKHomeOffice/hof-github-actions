@@ -131,7 +131,7 @@ jobs:
             - name: Create hof-deploy author token
               if: steps.fresh.outputs.current == 'true'
               id: author
-              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   app-id: ${{ secrets.HOF_UKHO_GH_APP_ID }}
                   private-key: ${{ secrets.HOF_UKHO_GH_APP_PK }}
@@ -367,7 +367,7 @@ jobs:
             - name: Create hof-deploy reviewer token
               if: steps.change.outputs.changed == 'true'
               id: reviewer
-              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   app-id: ${{ secrets.DEPENDABOT_APPROVER_APP_ID }}
                   private-key: ${{ secrets.DEPENDABOT_APPROVER_PRIVATE_KEY }}
