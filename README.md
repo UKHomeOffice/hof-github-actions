@@ -227,9 +227,8 @@ The [reusable workflow](.github/workflows/sync-drone-node-image.yml) runs only f
 `pull_request` events triggered by `dependabot[bot]` on pull requests it
 opened from a branch in the same repository; the job is skipped for events
 triggered by any other actor, such as the App's own sync commit. It does not
-execute the
-pull request's code; it only reads `Dockerfile` and edits `.drone.yml` and
-`package.json`.
+execute the pull request's code; it only reads `Dockerfile` and edits
+`.drone.yml` and `package.json`.
 
 #### Service prerequisites
 
